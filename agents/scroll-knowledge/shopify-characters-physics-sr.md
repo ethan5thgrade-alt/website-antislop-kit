@@ -1,0 +1,33 @@
+# Shopify delivery · character animation · physics · screen readers
+
+## Shopify
+- OS 2.0: JSON templates compose `sections/*.liquid` (Liquid + `{% schema %}`). GSAP files go in `assets/` (self-host > CDN for theme review), loaded in theme.liquid or per-template (`{% if template contains 'product' %}`).
+- **Theme editor lifecycle events** (the Barba/Next of Shopify): `shopify:section:load`, `shopify:section:unload`, `shopify:section:select`, `shopify:block:select`. ALL ScrollTrigger init must kill on unload + re-init on load, scoped to `event.detail.sectionId` — or animations duplicate/break in the customizer and merchants reject the work.
+- **Dawn ships its own scroll reveal system**: setting "Animations → Reveal sections on scroll" = `scroll-trigger animate--slide-in` classes + IO in assets/animations.js. Disable it or exclude its classes before adding GSAP — two engines double-animate. Dawn is web-components-based: hook new behavior via customElements.define.
+- App embed vs theme code: app extensions survive theme updates but are sandboxed + extra payload; theme code is lighter and gets **schema-exposed animation settings** (merchant-tunable scrub/distance/on-off — do this) but dies on theme replacement. Client owns theme → theme code; multi-store distribution → app embed. Always work on a duplicated theme.
+- Converting e-com patterns: product story scrub above the buy box (never blocking it); **sticky add-to-cart** (IO on the form → fixed bar — proven CR lift); `ScrollTrigger.batch()` reveals on collection cards; checkout/cart stays tier 1 (NN/g task-flow rule).
+- Gotchas: some themes ship `scroll-behavior: smooth` (corrupts refresh — strip it); quick-view/cart-drawer AJAX needs `ScrollTrigger.refresh()` after injection.
+
+## Character animation on scroll
+- **Sprite sheet, CSS-only scrub**: strip + `steps(N)` keyframes on background-position/translateX with `animation-timeline: scroll()` — steps() quantizes the timeline into discrete frames = pure-CSS scroll-scrubbed character, zero JS.
+- Canvas: `ctx.drawImage(sheet, frame*fw, row*fh, fw, fh, dx, dy, dw, dh)`; looping walk = `Math.floor(progress*frames) % cycle`; one-shot = clamp.
+- **Walk-as-you-scroll composite**: character sticky/fixed; frame from scroll DISTANCE (`Math.floor(scrollY/pxPerFrame) % cycle` — stride rate tracks scroll speed naturally); facing from direction (`scaleX(-1)`); snap to idle/contact frame on `scrollend` (never rest mid-stride). World parallax moves; character stays.
+- **Rive recipe**: editor — two timelines + number input (0–100) + **Blend 1D** state mixing them; richer characters = state machines with threshold transitions (walk→run on velocity input). Runtime `@rive-app/canvas-lite` (Vite: `import wasm from "@rive-app/canvas-lite/rive.wasm?url"`); `stateMachineInputs("State Machine 1").find(i => i.name === 'progress')`; feed `self.progress * 100`. Names must match the .riv EXACTLY (silent failure). Throttled resize → `r.resizeDrawingSurfaceToCanvas()` or blur. Rive > sprites/Lottie for characters: rigged bones = tiny files; velocity/direction can drive separate inputs (lean, blink) concurrently.
+
+## Physics + scroll (Matter.js)
+- Canonical rig: fixed canvas behind content, `gravity.y = 0`, **scroll injects impulses, not positions**: `delta = (lastOffset - pageYOffset) * scrollVelocityFactor` → per body `Body.setVelocity(body, {x: v.x + delta*rand(), y: v.y + delta*rand()})`. Randomized variance per body sells organic motion. Containment via matter-wrap plugin (bodies recycle across viewport edges).
+- Perf: body count ≈ vw·vh / pixelsPerBody; `collisionFilter: {group: -1}` to disable inter-body collisions; raise frictionAir to damp; canvas size via JS attributes, never CSS. Reduced-motion: no scroll impulses.
+- Gravity-flip: `engine.gravity.y = sign(velocity)` or scrub -1→1 across a pin. Prefer setVelocity/setPosition over applyForce for deterministic choreography.
+- One-clock rule: replace Matter's Runner with `Engine.update(engine, dt)` from gsap.ticker; pause offscreen.
+- DOM-bodies variant (falling tags/text): headless Matter (no Render), per-frame `el.style.transform = translate(body.position) rotate(body.angle)`. Rapier (WASM) for many bodies; Matter is the default for decorative 2D.
+
+## Screen readers × scroll animation (hard-won)
+- **SplitText `aria` option**: `"auto"` (default) = aria-label on parent + aria-hidden on pieces; `"hidden"`; `"none"`. **`auto` BREAKS nested links/semantics** (flattened into the label) → use `aria: "none"` + visually-hidden sr-only duplicate, animated copy aria-hidden.
+- **Adrian Roselli's Feb 2026 testing** of split-text patterns: works NVDA+Firefox, TalkBack+Chrome; **FAILS JAWS+Chrome (never announced), Narrator+Edge (first letter only), VoiceOver macOS (per-letter), VoiceOver iPadOS, Orca**. Root cause: aria-label is PROHIBITED on generic div/span per HTML-AAM (only valid on elements with real roles); also breaks translation, find-in-page, Braille. Rules: split **lines/words not chars**; split elements with real roles (h1, p); **`split.revert()` immediately after the animation completes** (most robust fix); char-splitting only for decorative type with an sr-only twin.
+- Pinning/transforms don't change the a11y tree (DOM order rules). But **GSAP `autoAlpha` toggles `visibility`** — content at `autoAlpha: 0` is REMOVED from the a11y tree until scrolled. For meaning-bearing text use `opacity` only; autoAlpha for decoration.
+- VoiceOver navigation doesn't fire normal scroll — the VO cursor moves and the browser auto-scrolls. **Never gate content existence on scroll position**; everything must be reachable by virtual cursor/Tab. Observer-style decks: non-active slides stay in DOM and reachable; `focusin` into an off-screen slide must trigger your goTo(slide).
+- Horizontal sections: source order = reading order; track gets `tabindex="0"` + `role="region"` + aria-label; **Tab into a translated track force-scrolls the browser and desyncs ScrollTrigger** → on focusin: reset native scrollLeft to 0 and scroll the PAGE to that panel's trigger position.
+- Live regions: never on scrub-revealed sections (announcement spam). One visually-hidden `aria-live="polite"` region for step changes ("Step 3 of 5"), debounced until `scrollend`.
+- Duplicated content (marquee clones, seam clones, sr-twins): `aria-hidden="true"` AND no focusables inside (aria-hidden + focusable child = WCAG failure). **`inert` is the one-stop fix** (hides from AT + removes focusability).
+
+Sources: shopify.dev section lifecycle · GSAP forum ScrollTrigger×Shopify · malts.me Rive scroll recipe · codersblock physics scroll · adrianroselli.com 2026 split-text testing · GSAP SplitText docs
